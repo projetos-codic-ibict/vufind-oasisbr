@@ -11,144 +11,7 @@ class SolrDefault extends \VuFind\RecordDriver\SolrDefault
   const SUFFIX_STR = '.fl_str_mv';
   const SUFFIX_TXT = '.fl_txt_mv';
 
-  // MASCARAMENTO PROVISORIO (exibicao). Remover quando a correcao estiver na origem.
-  const MASKED_LATTES = [
-    'lattes.cnpq.br/1806999343470959' => 'Milton Cordeiro Farias Filho',
-  ];
-  const MASKED_NAME = 'MISOGENO SEM ETICA';
-  const MASK_TEXT = 'Nome indisponível';
 
-  // CORRECOES PENDENTES (revisao): Tese/Dissertacao, ORCID canonico e link Sucupira legado.
-  const THESIS_LABELS = [
-    'masterThesis' => 'Dissertação',
-    'doctoralThesis' => 'Tese',
-  ];
-  const THESIS_RAW_KEYS = ['dc.identifier.citation.fl_str_mv', 'identifier_str_mv'];
-  const ORCID_RAW_KEYS = ['dc.identifier.orcid.none.fl_str_mv', 'dc.contributor.advisor1orcid.por.fl_str_mv'];
-  const SUCUPIRA_LEGADO_RECORDS = ['BRCRIS_adc9656afea4cb53c28634b88ed67683'];
-
-  /** Troca o "Tese."/"Dissertação." final pelo rotulo do formato. Outros formatos nao mudam. */
-  protected function fixThesisLabel(string $text, array $formats): string
-  {
-    foreach ($formats as $format) {
-      if (isset(self::THESIS_LABELS[$format])) {
-        return preg_replace('/\b(Tese|Dissertação)\.?$/u', self::THESIS_LABELS[$format] . '.', $text);
-      }
-    }
-    return $text;
-  }
-
-  /** ORCID canonico https://orcid.org/0000-0000-0000-0000. Valor invalido volta como veio. */
-  public static function normalizeOrcid($value)
-  {
-    $value = trim((string) $value);
-    if (!preg_match('~^(?:https?://orcid\.org/)?((?:\d{4}-?){3}\d{3}[\dXx])$~', $value, $m)) {
-      return $value;
-    }
-    $d = strtoupper(str_replace('-', '', $m[1]));
-    $total = 0;
-    for ($i = 0; $i < 15; $i++) {
-      $total = ($total + (int) $d[$i]) * 2;
-    }
-    $r = (12 - ($total % 11)) % 11;
-    $expected = $r === 10 ? 'X' : (string) $r;
-    if ($expected !== $d[15]) {
-      return $value;
-    }
-    return 'https://orcid.org/' . implode('-', str_split($d, 4));
-  }
-
-  /** Nome correto do Lattes informado, ou null se o Lattes nao estiver na lista. */
-  protected function lattesName($url): ?string
-  {
-    $url = strtolower(rtrim(trim((string) $url), '/'));
-    foreach (self::MASKED_LATTES as $id => $name) {
-      if ($url !== '' && str_ends_with($url, $id)) {
-        return $name;
-      }
-    }
-    return null;
-  }
-
-  /** Mascara nomes pelo Lattes na mesma posicao, ou pelo nome ofensivo conhecido. */
-  protected function maskNames(array $names, array $lattes): array
-  {
-    $lattes = array_values($lattes);
-    foreach (array_values($names) as $i => $name) {
-      $replacement = isset($lattes[$i]) ? $this->lattesName($lattes[$i]) : null;
-      if ($replacement !== null) {
-        $names[$i] = $replacement;
-      } elseif ($name === self::MASKED_NAME) {
-        $names[$i] = self::MASK_TEXT;
-      }
-    }
-    return array_values($names);
-  }
-
-
-
-  /** Campos de nome e o campo Lattes de mesma posicao (so para a Staff View). */
-  const MASK_RAW_PAIRS = [
-    'dc.contributor.advisor1.fl_str_mv' => 'dc.contributor.advisor1Lattes.fl_str_mv',
-    'author' => 'dc.contributor.authorLattes.fl_str_mv',
-    'author_facet' => 'dc.contributor.authorLattes.fl_str_mv',
-  ];
-
-  /** Link da Sucupira trocado para o legado, somente nos registros listados. */
-  public function getURLs()
-  {
-    $urls = parent::getURLs();
-    if (!in_array($this->getUniqueId(), self::SUCUPIRA_LEGADO_RECORDS, true)) {
-      return $urls;
-    }
-    foreach ($urls as $i => $urlData) {
-      $urls[$i]['url'] = str_replace(
-        'https://sucupira.capes.gov.br/sucupira/',
-        'https://sucupira-legado.capes.gov.br/sucupira/',
-        $urlData['url']
-      );
-    }
-    return $urls;
-  }
-
-  /** Dados brutos com o nome mascarado. Usado somente pela aba Staff View. */
-  public function getRawDataMasked(): array
-  {
-    $raw = $this->getRawData();
-    foreach (self::MASK_RAW_PAIRS as $nameKey => $lattesKey) {
-      if (!isset($raw[$nameKey])) {
-        continue;
-      }
-      $names = array_values((array) $raw[$nameKey]);
-      $lattes = array_values((array) ($raw[$lattesKey] ?? []));
-      foreach ($names as $i => $name) {
-        $replacement = isset($lattes[$i]) ? $this->lattesName($lattes[$i]) : null;
-        if ($replacement !== null) {
-          $names[$i] = $replacement;
-        } elseif ($name === self::MASKED_NAME) {
-          $names[$i] = self::MASK_TEXT;
-        }
-      }
-      $raw[$nameKey] = $names;
-    }
-    $formats = array_values((array) ($raw['format'] ?? []));
-    foreach (self::THESIS_RAW_KEYS as $key) {
-      if (isset($raw[$key])) {
-        $raw[$key] = array_map(fn ($v) => $this->fixThesisLabel((string) $v, $formats), (array) $raw[$key]);
-      }
-    }
-    foreach (self::ORCID_RAW_KEYS as $key) {
-      if (isset($raw[$key])) {
-        $raw[$key] = array_map([self::class, 'normalizeOrcid'], (array) $raw[$key]);
-      }
-    }
-    array_walk_recursive($raw, function (&$value) {
-      if (is_string($value)) {
-        $value = str_replace(self::MASKED_NAME, 'Milton Cordeiro Farias Filho', $value);
-      }
-    });
-    return $raw;
-  }
 
   public function getFieldsValues($fields)
   {
@@ -214,11 +77,6 @@ class SolrDefault extends \VuFind\RecordDriver\SolrDefault
     return $this->getFieldsValues(['dc.contributor.authorLattes']);
   }
 
-  public function getPrimaryAuthors()
-  {
-    return $this->maskNames(parent::getPrimaryAuthors(), $this->getPrimaryAuthorsProfiles());
-  }
-
 
   /**
    ** CONTRIBUTORS Data
@@ -250,10 +108,7 @@ class SolrDefault extends \VuFind\RecordDriver\SolrDefault
    */
   public function getAdvisorAuthors()
   {
-    return $this->maskNames(
-      $this->getFieldsValues(['dc.contributor.advisor1', 'dc.contributor.advisor2']),
-      $this->getAdvisorAuthorsProfiles()
-    );
+    return $this->getFieldsValues(['dc.contributor.advisor1', 'dc.contributor.advisor2']);
   }
   public function getAdvisorAuthorsProfiles()
   {
@@ -449,12 +304,7 @@ class SolrDefault extends \VuFind\RecordDriver\SolrDefault
 
   public function getCitation()
   {
-    // Texto livre: so o nome ofensivo conhecido e substituido.
-    $formats = array_values((array) ($this->fields['format'] ?? []));
-    return array_map(
-      fn ($c) => $this->fixThesisLabel(str_replace(self::MASKED_NAME, 'Milton Cordeiro Farias Filho', $c), $formats),
-      $this->getFieldsValues(['dc.identifier.citation'])
-    );
+    return $this->getFieldsValues(['dc.identifier.citation']);
   }
 
   /**
